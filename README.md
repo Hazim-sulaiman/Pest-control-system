@@ -2,6 +2,48 @@
 
 A full-stack complaint tracking system built for public health pest control operations. Handles the complete lifecycle from citizen complaint intake through inspector assignment, field treatment, follow-up scheduling, and closure — with role-based access, bilingual support (English/Arabic), and a tamper-evident audit trail.
 
+## Screenshots
+
+### Login
+![Login](screenshots/login.png)
+
+### Dashboard
+The dashboard adapts to each user's role and supports full English/Arabic switching.
+
+| English | Arabic |
+|---------|--------|
+| ![Dashboard EN](screenshots/dashboard-en.png) | ![Dashboard AR](screenshots/dashboard-ar.png) |
+
+### Complaints List
+![Complaints](screenshots/complaints-en.png)
+
+### New Complaint Form
+Register complaints with complainant info, reporter details, operational data, and pest classification.
+
+![New Complaint — Top](screenshots/new-complaint-form-1.png)
+![New Complaint — Bottom](screenshots/new-complaint-form-2.png)
+
+### Reports & Analytics
+KPIs, resolution rates, inspector productivity, pest type distribution, and worker performance.
+
+![Reports Overview](screenshots/reports-overview.png)
+![Reports Charts](screenshots/reports-charts.png)
+
+### Scheduling Calendar
+Weekly calendar view for managing inspector field visits with severity and time-window indicators.
+
+![Scheduling](screenshots/scheduling.png)
+
+### Inspector Task Board
+Inspectors see their assigned work organized by status: in progress, overdue, today, and follow-ups.
+
+![My Tasks](screenshots/my-tasks.png)
+
+### Field Operations
+Coordinator view of inspector workload and active complaint assignments.
+
+![Field Ops](screenshots/field-ops.png)
+
 ## Features
 
 - **Complaint Management** — Create, assign, schedule, track, and close pest control complaints with an enforced status workflow (NEW → ASSIGNED → IN_PROGRESS → PENDING_FOLLOW_UP → RESOLVED → CLOSED)
