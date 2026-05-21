@@ -1,0 +1,777 @@
+// =============================================================================
+// Prisma Schema — CTS (Complaint Tracking System)
+// Milestone 1: Authentication, Complaints, Status Workflow, Audit
+// =============================================================================
+//
+// HOW THIS FILE WORKS:
+// --------------------
+// Prisma uses this file as a translation map between TypeScript and PostgreSQL.
+//
+//   @@map("table_name")  → tells Prisma which PostgreSQL table a model maps to
+//   @map("column_name")  → tells Prisma which PostgreSQL column a field maps to
+//   @db.Uuid             → tells Prisma the PostgreSQL column type is UUID
+//   @db.Timestamptz(6)   → maps to TIMESTAMPTZ (timestamp with timezone) in PostgreSQL
+//   @db.VarChar(n)       → maps to VARCHAR(n) in PostgreSQL
+//   @db.Text             → maps to TEXT in PostgreSQL
+//   @db.SmallInt         → maps to SMALLINT in PostgreSQL
+//   @db.JsonB            → maps to JSONB in PostgreSQL
+//
+// ENUMS: The Prisma enum name (e.g. UserRole) is used in TypeScript code.
+//        @@map("user_role") tells Prisma the real PostgreSQL enum is "user_role".
+//
+// RELATIONS: When multiple foreign keys point to the same table (e.g. five
+//            fields in complaints all reference users), each relation needs a
+//            unique string name in quotes to avoid ambiguity.
+//
+// IMPORTANT — Computed fields:
+//   complaint_number    → Set by DB trigger fn_generate_complaint_number
+//   is_repeat_infestation → Set by DB trigger fn_set_complaint_flags
+//   is_urgent           → Set by DB trigger fn_set_complaint_flags
+//   record_hash         → Set by DB trigger fn_audit_log_hash_chain
+//   Do NOT set these from application code — the database owns them.
+// =============================================================================
+
+generator client {
+  provider        = "prisma-client-js"
+  previewFeatures = ["driverAdapters"]
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+
+// =============================================================================
+// ENUMS
+// Prisma enum names (TypeScript-friendly) → @@map to real PostgreSQL enum names
+// =============================================================================
+
+// Maps to PostgreSQL enum: user_role
+// Used in: users.role, audit_logs.actor_role
+enum UserRole {
+  ADMIN_CLERK
+  INSPECTOR
+  COORDINATOR
+  SUPERVISOR
+  DIRECTOR
+  SYSTEM_ADMIN
+
+  @@map("user_role")
+}
+
+// Maps to PostgreSQL enum: complaint_status
+// 7 states enforced by DB trigger fn_validate_status_transition
+enum ComplaintStatus {
+  NEW
+  ASSIGNED
+  IN_PROGRESS
+  PENDING_FOLLOW_UP
+  RESOLVED
+  CLOSED
+  POSTPONED
+  CANCELLED
+
+  @@map("complaint_status")
+}
+
+// Maps to PostgreSQL enum: severity_level
+// Drives SLA timers and approval requirements
+enum SeverityLevel {
+  LOW
+  MEDIUM
+  HIGH
+  CRITICAL
+
+  @@map("severity_level")
+}
+
+// Maps to PostgreSQL enum: time_window
+// Used for scheduling field visits
+enum TimeWindow {
+  AM       // 08:00 – 12:00
+  PM       // 12:00 – 17:00
+  FULL_DAY // All day
+
+  @@map("time_window")
+}
+
+// Maps to PostgreSQL enum: approval_decision
+// Supervisor approval outcome
+enum ApprovalDecision {
+  APPROVED
+  RETURNED
+
+  @@map("approval_decision")
+}
+
+// Maps to PostgreSQL enum: work_period
+// Whether the field visit happened during the day or night shift
+enum WorkPeriod {
+  DAY
+  NIGHT
+
+  @@map("work_period")
+}
+
+
+// =============================================================================
+// MODEL: Unit
+// Top-level operational entity (hospital, branch, district office).
+// Complaints are linked to a unit; unit_location describes the internal section.
+// Maps to table: units
+// =============================================================================
+model Unit {
+  id        String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  name      String   @unique @db.VarChar(100)
+  code      String   @unique @db.VarChar(20)
+  isActive  Boolean  @default(true) @map("is_active")
+  createdAt DateTime @default(now()) @db.Timestamptz(6) @map("created_at")
+  updatedAt DateTime @default(now()) @db.Timestamptz(6) @map("updated_at")
+
+  // ── Back-relations ──────────────────────────────────────────────────────
+  complaints Complaint[]
+
+  @@map("units")
+}
+
+
+// =============================================================================
+// MODEL: ComplaintCategory
+// Intake classification — orthogonal to pest_type.
+// e.g. "Citizen Complaint", "Proactive Inspection", "Inter-agency Referral"
+// Maps to table: complaint_categories
+// =============================================================================
+model ComplaintCategory {
+  id           String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  name         String   @unique @db.VarChar(100)
+  nameAr       String?  @db.VarChar(100) @map("name_ar")
+  description  String?  @db.Text
+  displayOrder Int      @default(0) @db.SmallInt @map("display_order")
+  isActive     Boolean  @default(true) @map("is_active")
+  createdAt    DateTime @default(now()) @db.Timestamptz(6) @map("created_at")
+
+  // ── Back-relations ──────────────────────────────────────────────────────
+  complaints Complaint[]
+
+  @@map("complaint_categories")
+}
+
+
+// =============================================================================
+// MODEL: District
+// Top-level geographic division. Complaints, addresses, and inspectors
+// are assigned to a district.
+// Maps to table: districts
+// =============================================================================
+model District {
+  id          String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  name        String   @db.VarChar(100)
+  code        String   @unique @db.VarChar(20)
+  description String?  @db.Text
+  isActive    Boolean  @default(true) @map("is_active")
+  createdAt   DateTime @default(now()) @db.Timestamptz(6) @map("created_at")
+  updatedAt   DateTime @default(now()) @db.Timestamptz(6) @map("updated_at")
+
+  // ── Back-relations ──────────────────────────────────────────────────────
+  areas     Area[]
+  users     User[]
+  addresses Address[]
+  // Note: complaints are linked to districts through addresses.district_id,
+  // not directly. Use: prisma.complaint.findMany({ where: { address: { districtId } } })
+
+  @@map("districts")
+}
+
+
+// =============================================================================
+// MODEL: Area
+// Sub-division of a district. Optional on addresses; provides finer reporting.
+// Maps to table: areas
+// =============================================================================
+model Area {
+  id         String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  districtId String   @db.Uuid @map("district_id")
+  name       String   @db.VarChar(100)
+  isActive   Boolean  @default(true) @map("is_active")
+  createdAt  DateTime @default(now()) @db.Timestamptz(6) @map("created_at")
+
+  // ── Relations ───────────────────────────────────────────────────────────
+  district  District  @relation(fields: [districtId], references: [id])
+
+  // ── Back-relations ──────────────────────────────────────────────────────
+  addresses Address[]
+
+  @@map("areas")
+}
+
+
+// =============================================================================
+// MODEL: PestType
+// Configurable reference data — admin editable. Controls follow-up schedule.
+// Maps to table: pest_types
+// =============================================================================
+model PestType {
+  id               String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  name             String   @unique @db.VarChar(100)
+  nameAr           String?  @db.VarChar(100) @map("name_ar")
+  followUpDays     Int      @default(21) @db.SmallInt @map("follow_up_days")
+  description      String?  @db.Text
+  displayOrder     Int      @default(0) @db.SmallInt @map("display_order")
+  isActive         Boolean  @default(true) @map("is_active")
+  createdAt        DateTime @default(now()) @db.Timestamptz(6) @map("created_at")
+  updatedAt        DateTime @default(now()) @db.Timestamptz(6) @map("updated_at")
+
+  // ── Back-relations ──────────────────────────────────────────────────────
+  complaints Complaint[]
+
+  @@map("pest_types")
+}
+
+
+// =============================================================================
+// MODEL: User
+// All system users — no hard deletes, use isActive = false.
+// Multiple foreign keys from complaints back to users require named relations.
+// Maps to table: users
+// =============================================================================
+model User {
+  id                  String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  employeeId          String?   @unique @db.VarChar(20) @map("employee_id")
+  fullName            String    @db.VarChar(255) @map("full_name")
+  fullNameAr          String?   @db.VarChar(255) @map("full_name_ar")
+  email               String    @unique @db.VarChar(255)
+  passwordHash        String    @db.VarChar(255) @map("password_hash")
+  role                UserRole
+  districtId          String?   @db.Uuid @map("district_id")
+  isActive            Boolean   @default(true) @map("is_active")
+  mustChangePassword  Boolean   @default(true) @map("must_change_password")
+  // Security fields
+  failedLoginAttempts Int       @default(0) @db.SmallInt @map("failed_login_attempts")
+  lockedUntil         DateTime? @db.Timestamptz(6) @map("locked_until")
+  lastLoginAt         DateTime? @db.Timestamptz(6) @map("last_login_at")
+  passwordChangedAt   DateTime  @default(now()) @db.Timestamptz(6) @map("password_changed_at")
+  // Audit
+  createdBy           String?   @db.Uuid @map("created_by")
+  createdAt           DateTime  @default(now()) @db.Timestamptz(6) @map("created_at")
+  updatedAt           DateTime  @default(now()) @db.Timestamptz(6) @map("updated_at")
+
+  // ── Relations ───────────────────────────────────────────────────────────
+  district      District? @relation(fields: [districtId], references: [id])
+  // Self-reference: who created this user account
+  createdByUser User?     @relation("UserCreatedBy", fields: [createdBy], references: [id])
+
+  // ── Back-relations ──────────────────────────────────────────────────────
+  createdUsers  User[]         @relation("UserCreatedBy")
+  refreshTokens RefreshToken[] @relation("UserTokens")
+  revokedTokens RefreshToken[] @relation("RevokedByUser")
+  // Named back-relations to match the five complaint FKs
+  complaintsCreated    Complaint[] @relation("ComplaintCreatedBy")
+  complaintsAssigned   Complaint[] @relation("ComplaintAssignedTo")
+  complaintsAssignedBy Complaint[] @relation("ComplaintAssignedBy")
+  complaintsResolved   Complaint[] @relation("ComplaintResolvedBy")
+  complaintsClosed     Complaint[] @relation("ComplaintClosedBy")
+  complaintsReceived   Complaint[] @relation("ComplaintReceivedBy")
+  complaintsCancelled  Complaint[] @relation("ComplaintCancelledBy")
+  // Status history entries this user authored
+  statusChanges ComplaintStatusHistory[]
+  fieldReports  FieldReport[] @relation("FieldReportInspector")
+  // Scheduling
+  unavailabilities        InspectorUnavailability[] @relation("UnavailableInspector")
+  createdUnavailabilities InspectorUnavailability[] @relation("UnavailabilityCreatedBy")
+  // Notifications
+  notifications Notification[]
+
+  @@map("users")
+}
+
+
+// =============================================================================
+// MODEL: RefreshToken
+// One row per active device/session. Raw token sent to client; SHA-256 hash
+// stored here. Family-based rotation: replaying a revoked token revokes the
+// entire family, forcing re-authentication on all devices.
+// Maps to table: refresh_tokens
+// =============================================================================
+model RefreshToken {
+  id           String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  userId       String    @db.Uuid @map("user_id")
+  // SHA-256 hex of the raw token sent to the client via httpOnly cookie
+  tokenHash    String    @unique @db.VarChar(64) @map("token_hash")
+  // Rotation family — all tokens in a family are revoked together on replay
+  familyId     String    @db.Uuid @map("family_id")
+  issuedAt     DateTime  @default(now()) @db.Timestamptz(6) @map("issued_at")
+  expiresAt    DateTime  @db.Timestamptz(6) @map("expires_at")
+  lastUsedAt   DateTime? @db.Timestamptz(6) @map("last_used_at")
+  revokedAt    DateTime? @db.Timestamptz(6) @map("revoked_at")
+  revokedBy    String?   @db.Uuid @map("revoked_by")
+  // Machine-readable reason: 'logout' | 'admin_deactivated' | 'replay_detected' | 'password_changed'
+  revokeReason String?   @db.VarChar(100) @map("revoke_reason")
+  // Stored as String; PostgreSQL INET type validates at DB level
+  ipAddress    String?   @map("ip_address")
+  userAgent    String?   @db.Text @map("user_agent")
+
+  // ── Relations ───────────────────────────────────────────────────────────
+  user          User  @relation("UserTokens", fields: [userId], references: [id])
+  revokedByUser User? @relation("RevokedByUser", fields: [revokedBy], references: [id])
+
+  @@map("refresh_tokens")
+}
+
+
+// =============================================================================
+// MODEL: Complainant
+// Citizen or entity who filed the complaint. Separated from complaints to
+// allow deduplication search (lookup by phone before creating a new record).
+// Maps to table: complainants
+// =============================================================================
+model Complainant {
+  id                     String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  fullName               String   @db.VarChar(255) @map("full_name")
+  phoneNumber            String   @db.VarChar(20) @map("phone_number")
+  alternatePhone         String?  @db.VarChar(20) @map("alternate_phone")
+  email                  String?  @db.VarChar(255)
+  // 'phone' | 'email' | 'in_person' — validated by DB CHECK constraint
+  preferredContactMethod String   @default("phone") @db.VarChar(10) @map("preferred_contact_method")
+  notes                  String?  @db.Text
+  // Complainant's job title / organisational position (optional, Phase 4C)
+  position               String?  @db.VarChar(255)
+  createdAt              DateTime @default(now()) @db.Timestamptz(6) @map("created_at")
+  updatedAt              DateTime @default(now()) @db.Timestamptz(6) @map("updated_at")
+
+  // ── Back-relations ──────────────────────────────────────────────────────
+  complaints Complaint[]
+
+  @@map("complainants")
+}
+
+
+// =============================================================================
+// MODEL: Address
+// Deduplicated complaint locations. The trigger trg_update_address_stats
+// maintains priorComplaintCount and lastComplaintAt automatically.
+// Do NOT update those fields from application code.
+// Maps to table: addresses
+// =============================================================================
+model Address {
+  id                  String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  streetAddress       String    @db.Text @map("street_address")
+  buildingNumber      String?   @db.VarChar(50) @map("building_number")
+  areaId              String?   @db.Uuid @map("area_id")
+  districtId          String    @db.Uuid @map("district_id")
+  // GPS coordinates stored as NUMERIC(10,7) in DB — Prisma uses Decimal
+  gpsLatitude         Decimal?  @db.Decimal(10, 7) @map("gps_latitude")
+  gpsLongitude        Decimal?  @db.Decimal(10, 7) @map("gps_longitude")
+  locationNotes       String?   @db.Text @map("location_notes")
+  // ── Trigger-maintained fields (read-only from application) ──────────────
+  // Updated by trg_update_address_stats on every new complaint at this address
+  priorComplaintCount Int       @default(0) @map("prior_complaint_count")
+  lastComplaintAt     DateTime? @db.Timestamptz(6) @map("last_complaint_at")
+  createdAt           DateTime  @default(now()) @db.Timestamptz(6) @map("created_at")
+  updatedAt           DateTime  @default(now()) @db.Timestamptz(6) @map("updated_at")
+
+  // ── Relations ───────────────────────────────────────────────────────────
+  area     Area?    @relation(fields: [areaId], references: [id])
+  district District @relation(fields: [districtId], references: [id])
+
+  // ── Back-relations ──────────────────────────────────────────────────────
+  complaints Complaint[] // nullable since Phase 4B
+
+  @@map("addresses")
+}
+
+
+// =============================================================================
+// MODEL: Complaint
+// Core entity of the system. Status transitions are enforced by the DB trigger
+// fn_validate_status_transition — invalid transitions raise a DB exception that
+// Prisma will surface as a PrismaClientKnownRequestError.
+//
+// Five foreign keys reference the users table → each relation is named.
+//
+// Trigger-managed fields (never set from application code):
+//   complaintNumber     — set by trg_generate_complaint_number
+//   isRepeatInfestation — set by trg_set_complaint_flags
+//   isUrgent            — set by trg_set_complaint_flags
+//
+// Maps to table: complaints
+// =============================================================================
+model Complaint {
+  id              String          @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  // Auto-generated on INSERT by trigger: CMP-YYYY-NNNN
+  // dbgenerated("''") tells Prisma this field has a DB default — omit from INSERT
+  complaintNumber String          @default(dbgenerated("''")) @db.VarChar(20) @map("complaint_number")
+
+  // ── Status ──────────────────────────────────────────────────────────────
+  status          ComplaintStatus @default(NEW)
+
+  // ── Classification ──────────────────────────────────────────────────────
+  severity        SeverityLevel
+  pestTypeId      String          @db.Uuid @map("pest_type_id")
+  description     String          @db.Text
+  // Intake category (Citizen Complaint, Proactive Inspection, etc.)
+  categoryId      String?         @db.Uuid @map("category_id")
+
+  // ── Reporter (person who called/walked in — may differ from complainant) ──
+  reporterName    String?         @db.VarChar(255) @map("reporter_name")
+  reporterPhone   String?         @db.VarChar(20)  @map("reporter_phone")
+
+  // ── Complainant (nullable: may be anonymous) ─────────────────────────────
+  complainantId   String?         @db.Uuid @map("complainant_id")
+
+  // ── Location ────────────────────────────────────────────────────────────
+  // Nullable since Phase 4B — address no longer collected on the intake form.
+  // Historical complaints retain their address_id.
+  addressId       String?         @db.Uuid @map("address_id")
+  // Legacy FK to units reference table (Phase 4 — superseded by unitNumber)
+  unitId          String?         @db.Uuid @map("unit_id")
+  // Section/location inside the unit (e.g. "ICU", "3rd floor kitchen")
+  unitLocation    String?         @db.VarChar(500) @map("unit_location")
+  // Revised unit picker value: "1"–"200" or "Hospital" (Phase 4B)
+  unitNumber      String?         @db.VarChar(20) @map("unit_number")
+
+  // ── Assignment (denormalized for fast queries; full history in statusHistory)
+  assignedTo      String?         @db.Uuid @map("assigned_to")
+  assignedAt      DateTime?       @db.Timestamptz(6) @map("assigned_at")
+  assignedBy      String?         @db.Uuid @map("assigned_by")
+
+  // ── Scheduling ──────────────────────────────────────────────────────────
+  // @db.Date → PostgreSQL DATE (no time component)
+  scheduledDate       DateTime?   @db.Date @map("scheduled_date")
+  scheduledTimeWindow TimeWindow? @map("scheduled_time_window")
+
+  // ── Trigger-managed flags (read-only from application) ──────────────────
+  isRepeatInfestation Boolean     @default(false) @map("is_repeat_infestation")
+  isUrgent            Boolean     @default(false) @map("is_urgent")
+
+  // ── Cancellation ────────────────────────────────────────────────────────
+  cancelledAt   DateTime? @db.Timestamptz(6) @map("cancelled_at")
+  cancelledBy   String?   @db.Uuid @map("cancelled_by")
+  cancelReason  String?   @db.Text @map("cancel_reason")
+
+  // ── Postponement ────────────────────────────────────────────────────────
+  postponedAt     DateTime? @db.Timestamptz(6) @map("postponed_at")
+  postponedReason String?   @db.Text @map("postponed_reason")
+
+  // ── Closure ─────────────────────────────────────────────────────────────
+  resolvedAt    DateTime? @db.Timestamptz(6) @map("resolved_at")
+  resolvedBy    String?   @db.Uuid @map("resolved_by")
+  closedAt      DateTime? @db.Timestamptz(6) @map("closed_at")
+  closedBy      String?   @db.Uuid @map("closed_by")
+  closureNotes  String?   @db.Text @map("closure_notes")
+
+  // ── Operational ─────────────────────────────────────────────────────────
+  // Staff member who physically received/logged the complaint at intake
+  receivedBy    String?   @db.Uuid @map("received_by")
+  // Planned or confirmed action execution date (set by coordinator)
+  actionDate    DateTime? @db.Date @map("action_date")
+  // Coordinator's plain-language summary of planned or taken action
+  actionNotes   String?   @db.Text @map("action_notes")
+
+  // ── Lifecycle timestamps ─────────────────────────────────────────────────
+  // receivedAt is the SLA start time — may differ from createdAt if backlogged
+  receivedAt    DateTime  @default(now()) @db.Timestamptz(6) @map("received_at")
+  createdBy     String    @db.Uuid @map("created_by")
+  createdAt     DateTime  @default(now()) @db.Timestamptz(6) @map("created_at")
+  updatedAt     DateTime  @default(now()) @db.Timestamptz(6) @map("updated_at")
+
+  // ── Relations ───────────────────────────────────────────────────────────
+  pestType    PestType          @relation(fields: [pestTypeId], references: [id])
+  complainant Complainant?      @relation(fields: [complainantId], references: [id])
+  address     Address?          @relation(fields: [addressId], references: [id])
+  unit        Unit?             @relation(fields: [unitId],     references: [id])
+  category    ComplaintCategory? @relation(fields: [categoryId], references: [id])
+  // Six distinct relations to users — each must be named to avoid ambiguity
+  createdByUser    User  @relation("ComplaintCreatedBy",   fields: [createdBy],    references: [id])
+  assignedToUser   User? @relation("ComplaintAssignedTo",  fields: [assignedTo],   references: [id])
+  assignedByUser   User? @relation("ComplaintAssignedBy",  fields: [assignedBy],   references: [id])
+  resolvedByUser   User? @relation("ComplaintResolvedBy",  fields: [resolvedBy],   references: [id])
+  closedByUser     User? @relation("ComplaintClosedBy",    fields: [closedBy],     references: [id])
+  receivedByUser   User? @relation("ComplaintReceivedBy",  fields: [receivedBy],   references: [id])
+  cancelledByUser  User? @relation("ComplaintCancelledBy", fields: [cancelledBy],  references: [id])
+
+  // ── Back-relations ──────────────────────────────────────────────────────
+  statusHistory ComplaintStatusHistory[]
+  fieldReports  FieldReport[]
+  followUps     FollowUp[]
+  notifications Notification[]
+
+  @@map("complaints")
+}
+
+
+// =============================================================================
+// MODEL: ComplaintStatusHistory
+// Immutable record of every status transition. Populated automatically by the
+// DB trigger trg_record_status_history — do NOT insert into this table directly
+// from application code. Query it for displaying complaint timeline.
+// Maps to table: complaint_status_history
+// =============================================================================
+model ComplaintStatusHistory {
+  id          String          @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  complaintId String          @db.Uuid @map("complaint_id")
+  // fromStatus is NULL on the very first transition (complaint just created)
+  fromStatus  ComplaintStatus? @map("from_status")
+  toStatus    ComplaintStatus  @map("to_status")
+  changedById String          @db.Uuid @map("changed_by")
+  changedAt   DateTime        @default(now()) @db.Timestamptz(6) @map("changed_at")
+  notes       String?         @db.Text
+  // JSON snapshot of complaint state at transition time — for historical accuracy
+  metadata    Json            @default("{}") @db.JsonB
+
+  // ── Relations ───────────────────────────────────────────────────────────
+  complaint Complaint @relation(fields: [complaintId], references: [id])
+  changedBy User      @relation(fields: [changedById], references: [id])
+
+  @@map("complaint_status_history")
+}
+
+
+// =============================================================================
+// MODEL: AuditLog
+// Generic, entity-agnostic, append-only audit trail.
+// Actor fields are DENORMALIZED — snapshotted at log time so the audit remains
+// accurate even if the user is later renamed, deactivated, or deleted.
+// UPDATE and DELETE are blocked at the DB level by trigger fn_audit_log_immutable.
+// The record_hash field is set by trigger fn_audit_log_hash_chain — never set manually.
+//
+// Note: There is no Prisma @relation for actorId — actor data is denormalized.
+//       To query all audit logs for a user: WHERE actor_id = '<uuid>'
+// Maps to table: audit_logs
+// =============================================================================
+model AuditLog {
+  id          String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+
+  // ── Entity reference ─────────────────────────────────────────────────────
+  // Generic: entityType = 'complaint' | 'user' | 'district' | 'system_config'
+  entityType  String   @db.VarChar(50) @map("entity_type")
+  entityId    String   @db.Uuid @map("entity_id")
+  // Human-readable label at log time e.g. 'CMP-2026-0001'
+  entityLabel String?  @db.VarChar(255) @map("entity_label")
+
+  // ── Action ───────────────────────────────────────────────────────────────
+  // e.g. 'created' | 'status_changed' | 'assigned' | 'approved' | 'login'
+  action      String   @db.VarChar(100)
+
+  // ── Actor snapshot (denormalized — historically accurate) ─────────────────
+  actorId     String   @db.Uuid @map("actor_id")
+  actorName   String   @db.VarChar(255) @map("actor_name")
+  actorRole   UserRole @map("actor_role")
+  actorEmail  String   @db.VarChar(255) @map("actor_email")
+
+  // ── Change payload ───────────────────────────────────────────────────────
+  oldValues   Json?    @db.JsonB @map("old_values")
+  newValues   Json?    @db.JsonB @map("new_values")
+
+  // ── Request context ──────────────────────────────────────────────────────
+  ipAddress   String?  @map("ip_address")
+  userAgent   String?  @db.Text @map("user_agent")
+  requestId   String?  @db.VarChar(100) @map("request_id")
+
+  // ── Hash chain (trigger-managed — never set manually) ────────────────────
+  prevHash    String?  @db.VarChar(64) @map("prev_hash")
+  recordHash  String?  @db.VarChar(64) @map("record_hash")
+
+  occurredAt  DateTime @default(now()) @db.Timestamptz(6) @map("occurred_at")
+
+  @@map("audit_logs")
+}
+
+
+// =============================================================================
+// MODEL: FieldReport
+// One per inspector visit. Multiple reports per complaint are allowed —
+// e.g. initial treatment + follow-up visit.
+//
+// followUpRequired drives the post-submission state machine:
+//   true  → complaint moves to PENDING_FOLLOW_UP, FollowUp row is created
+//   false → complaint moves to TREATMENT_APPLIED
+//
+// followUpDueDate is computed at creation time:
+//   visitDate + pestType.followUpDays
+//
+// Maps to table: field_reports
+// =============================================================================
+model FieldReport {
+  id               String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  complaintId      String    @db.Uuid @map("complaint_id")
+  inspectorId      String    @db.Uuid @map("inspector_id")
+
+  // Visit details
+  visitDate        DateTime  @db.Date @map("visit_date")
+  findings         String    @db.Text
+  treatmentApplied String    @db.Text @map("treatment_applied")
+  chemicalsUsed    String?   @db.Text @map("chemicals_used")
+  areaSqm          Decimal?  @db.Decimal(8, 2) @map("area_sqm")
+
+  // Follow-up decision — set by inspector at report submission time
+  followUpRequired Boolean   @default(false) @map("follow_up_required")
+  // Computed: visitDate + complaint.pestType.followUpDays
+  // NULL when followUpRequired = false
+  followUpDueDate  DateTime? @db.Date @map("follow_up_due_date")
+
+  // Work period + execution timestamp (optional, captured at submission time)
+  workPeriod  WorkPeriod? @map("work_period")
+  executedAt  DateTime?   @db.Timestamptz(6) @map("executed_at")
+
+  notes       String?  @db.Text
+  submittedAt DateTime @default(now()) @db.Timestamptz(6) @map("submitted_at")
+  createdAt   DateTime @default(now()) @db.Timestamptz(6) @map("created_at")
+
+  // ── Relations ───────────────────────────────────────────────────────────
+  complaint Complaint @relation(fields: [complaintId], references: [id])
+  inspector User      @relation("FieldReportInspector", fields: [inspectorId], references: [id])
+  workers   Worker[]  @relation("FieldReportWorkers")
+
+  // ── Back-relations ──────────────────────────────────────────────────────
+  followUp FollowUp?
+  // Equipment / material items used during this visit (Phase 5 — additive)
+  items    FieldReportItem[]
+
+  @@map("field_reports")
+}
+
+
+// =============================================================================
+// MODEL: EquipmentMaterial
+// Reference list of equipment and materials available to inspectors.
+// Seeded with 11 canonical options; admin-extensible in the future.
+// Maps to table: equipment_materials
+// =============================================================================
+model EquipmentMaterial {
+  id           String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  name         String   @unique @db.VarChar(100)
+  displayOrder Int      @default(0) @db.SmallInt @map("display_order")
+  createdAt    DateTime @default(now()) @db.Timestamptz(6) @map("created_at")
+
+  // ── Back-relations ──────────────────────────────────────────────────────
+  items FieldReportItem[]
+
+  @@map("equipment_materials")
+}
+
+
+// =============================================================================
+// MODEL: FieldReportItem
+// One row per piece of equipment / material used during a field visit.
+// quantity and mixingQuantity are stored as Float (FLOAT8) for simplicity.
+// Maps to table: field_report_items
+// =============================================================================
+model FieldReportItem {
+  id                  String            @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  fieldReportId       String            @db.Uuid @map("field_report_id")
+  equipmentMaterialId String            @db.Uuid @map("equipment_material_id")
+  // Amount used — unit stored separately (ml / unit / liter)
+  quantity            Float
+  unit                String            @db.VarChar(20)
+  // Mixing details — null for equipment that does not require mixing
+  mixingType          String?           @db.VarChar(100) @map("mixing_type")
+  mixingQuantity      Float?            @map("mixing_quantity")
+  // Free-text name for equipment types that require it (Swing Fog, ULV, Other)
+  materialName        String?           @db.VarChar(255) @map("material_name")
+  createdAt           DateTime          @default(now()) @db.Timestamptz(6) @map("created_at")
+
+  // ── Relations ───────────────────────────────────────────────────────────
+  fieldReport       FieldReport       @relation(fields: [fieldReportId],       references: [id], onDelete: Cascade)
+  equipmentMaterial EquipmentMaterial @relation(fields: [equipmentMaterialId], references: [id])
+
+  @@map("field_report_items")
+}
+
+
+// =============================================================================
+// MODEL: Worker
+// A field worker who can be assigned to one or more field reports.
+// Many-to-many with FieldReport via implicit join table _FieldReportWorkers.
+// Maps to table: workers
+// =============================================================================
+model Worker {
+  id           String        @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  fullName     String        @unique @map("full_name")
+  createdAt    DateTime      @default(now()) @db.Timestamptz(6) @map("created_at")
+  fieldReports FieldReport[] @relation("FieldReportWorkers")
+
+  @@map("workers")
+}
+
+
+// =============================================================================
+// MODEL: InspectorUnavailability
+// Tracks days when an inspector is unavailable (leave, training, etc.).
+// Used by conflict detection to block scheduling on those dates.
+// Maps to table: inspector_unavailability
+// =============================================================================
+model InspectorUnavailability {
+  id           String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  inspectorId  String   @db.Uuid @map("inspector_id")
+  // Single calendar day the inspector is unavailable
+  unavailableDate DateTime @db.Date @map("unavailable_date")
+  // 'leave' | 'training' | 'sick' | 'other'
+  reason       String?  @db.VarChar(100)
+  notes        String?  @db.Text
+  createdBy    String   @db.Uuid @map("created_by")
+  createdAt    DateTime @default(now()) @db.Timestamptz(6) @map("created_at")
+
+  // ── Relations ───────────────────────────────────────────────────────────
+  inspector  User @relation("UnavailableInspector",  fields: [inspectorId], references: [id])
+  createdByUser User @relation("UnavailabilityCreatedBy", fields: [createdBy], references: [id])
+
+  @@unique([inspectorId, unavailableDate])
+  @@map("inspector_unavailability")
+}
+
+
+// =============================================================================
+// MODEL: FollowUp
+// Created automatically when a FieldReport is submitted with followUpRequired=true.
+// Tracks whether the follow-up visit happened.
+//
+// The service blocks RESOLVED transitions while completedAt IS NULL.
+//
+// Maps to table: follow_ups
+// =============================================================================
+model FollowUp {
+  id                String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  parentComplaintId String    @db.Uuid @map("parent_complaint_id")
+  // One follow-up per field report (unique prevents double-creation)
+  fieldReportId     String    @unique @db.Uuid @map("field_report_id")
+
+  dueDate     DateTime  @db.Date @map("due_date")
+  completedAt DateTime? @db.Timestamptz(6) @map("completed_at")
+  notes       String?   @db.Text
+  createdAt   DateTime  @default(now()) @db.Timestamptz(6) @map("created_at")
+
+  // ── Relations ───────────────────────────────────────────────────────────
+  parentComplaint Complaint   @relation(fields: [parentComplaintId], references: [id])
+  fieldReport     FieldReport @relation(fields: [fieldReportId], references: [id])
+
+  @@map("follow_ups")
+}
+
+
+// =============================================================================
+// MODEL: Notification
+// In-app notifications sent to individual users.
+// Created by application events (e.g. complaint assignment) and read via the
+// GET /api/notifications endpoint. No real-time delivery — clients poll.
+// Maps to table: notifications
+// =============================================================================
+model Notification {
+  id          String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  userId      String   @db.Uuid @map("user_id")
+  title       String   @db.Text
+  message     String   @db.Text
+  type        String   @db.VarChar(50) @default("ASSIGNMENT")
+  isRead      Boolean  @default(false) @map("is_read")
+  // Nullable FK — set for ASSIGNMENT notifications, null for future types
+  complaintId String?  @db.Uuid @map("complaint_id")
+  createdAt   DateTime @default(now()) @db.Timestamptz(6) @map("created_at")
+
+  // ── Relations ───────────────────────────────────────────────────────────
+  user      User       @relation(fields: [userId], references: [id], onDelete: Cascade)
+  complaint Complaint? @relation(fields: [complaintId], references: [id], onDelete: SetNull)
+
+  @@index([userId])
+  @@index([userId, isRead])
+  @@map("notifications")
+}

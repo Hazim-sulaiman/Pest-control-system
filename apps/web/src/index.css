@@ -1,0 +1,46 @@
+/* Design tokens must come before @tailwind so variables are
+   available inside all Tailwind layers */
+@import './styles/tokens.css';
+
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  * {
+    box-sizing: border-box;
+  }
+
+  html {
+    -webkit-font-smoothing:  antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+
+  body {
+    background-color: var(--phc-bg-app);
+    color:            var(--phc-text-primary);
+    @apply text-sm;
+  }
+}
+
+@layer utilities {
+  /* Thin scrollbar for overflow areas */
+  .scrollbar-thin {
+    scrollbar-width: thin;
+    scrollbar-color: theme('colors.slate.300') transparent;
+  }
+
+  /* Card shorthand — apply design-token values in one class */
+  .phc-card {
+    background:    var(--phc-bg-card);
+    border:        1px solid var(--phc-border);
+    border-radius: var(--phc-radius-xl);
+    box-shadow:    var(--phc-shadow-sm);
+  }
+
+  /* Focus ring consistent with design tokens */
+  .phc-focus {
+    outline:        2px solid var(--phc-primary-600);
+    outline-offset: 2px;
+  }
+}

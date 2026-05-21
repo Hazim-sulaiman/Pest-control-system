@@ -1,0 +1,38 @@
+{
+  "name": "api",
+  "private": true,
+  "version": "0.0.1",
+  "scripts": {
+    "dev": "tsx watch --env-file=../../.env src/server.ts",
+    "build": "tsc",
+    "start": "node dist/server.js",
+    "db:generate": "DATABASE_URL=$DATABASE_URL prisma generate",
+    "db:migrate": "prisma migrate dev",
+    "db:seed": "tsx --env-file=../../.env src/db/seeds/index.ts",
+    "clean": "rm -rf dist .turbo"
+  },
+  "dependencies": {
+    "@fastify/cookie": "^9.3.0",
+    "@fastify/cors": "^9.0.0",
+    "@fastify/jwt": "^8.0.0",
+    "@fastify/multipart": "^8.3.0",
+    "@fastify/rate-limit": "^9.1.0",
+    "@prisma/adapter-pg": "^5.22.0",
+    "@prisma/client": "^5.16.0",
+    "bcryptjs": "^3.0.3",
+    "fastify": "^4.28.0",
+    "ioredis": "^5.4.0",
+    "jsonwebtoken": "^9.0.0",
+    "pg": "^8.20.0",
+    "shared-types": "workspace:*",
+    "zod": "^3.23.0"
+  },
+  "devDependencies": {
+    "@types/jsonwebtoken": "^9.0.0",
+    "@types/node": "^20.14.0",
+    "@types/pg": "^8.20.0",
+    "prisma": "^5.16.0",
+    "tsx": "^4.16.0",
+    "typescript": "^5.5.0"
+  }
+}

@@ -1,0 +1,90 @@
+/* ============================================================
+ * PHC Design Tokens — CSS Custom Properties
+ *
+ * Single source of truth for colors, radii, shadows, spacing,
+ * and transitions used throughout the PHC application.
+ * Import this file once in index.css before @tailwind.
+ * ============================================================ */
+
+:root {
+  /* ── Primary / Brand ────────────────────────────────────── */
+  --phc-primary-50:  #f0f9ff;
+  --phc-primary-100: #e0f2fe;
+  --phc-primary-200: #bae6fd;
+  --phc-primary-500: #0ea5e9;
+  --phc-primary-600: #0284c7;
+  --phc-primary-700: #0369a1;
+  --phc-primary-900: #0c4a6e;
+
+  /* ── Sidebar ────────────────────────────────────────────── */
+  --phc-sidebar-bg:           #0f172a;   /* slate-950 */
+  --phc-sidebar-hover:        rgba(255, 255, 255, 0.07);
+  --phc-sidebar-active:       #0284c7;
+  --phc-sidebar-text:         #94a3b8;   /* slate-400 */
+  --phc-sidebar-text-active:  #ffffff;
+  --phc-sidebar-divider:      rgba(255, 255, 255, 0.08);
+  --phc-sidebar-w:            16rem;     /* 256px — expanded */
+  --phc-sidebar-w-collapsed:  4rem;      /* 64px  — collapsed */
+
+  /* ── Application Shell ──────────────────────────────────── */
+  --phc-bg-app:               #f1f5f9;   /* slate-100 */
+  --phc-topbar-h:             3.5rem;    /* 56px */
+
+  /* ── Surface / Cards ────────────────────────────────────── */
+  --phc-bg-card:              #ffffff;
+  --phc-bg-subtle:            #f8fafc;   /* slate-50 */
+  --phc-border:               #e2e8f0;   /* slate-200 */
+  --phc-border-subtle:        #f1f5f9;   /* slate-100 */
+
+  /* ── Text ───────────────────────────────────────────────── */
+  --phc-text-primary:         #0f172a;   /* slate-950 */
+  --phc-text-secondary:       #475569;   /* slate-600 */
+  --phc-text-muted:           #94a3b8;   /* slate-400 */
+
+  /* ── Shadows ────────────────────────────────────────────── */
+  --phc-shadow-xs: 0 1px 2px 0 rgb(0 0 0 / 0.04);
+  --phc-shadow-sm: 0 1px 3px 0 rgb(0 0 0 / 0.08), 0 1px 2px -1px rgb(0 0 0 / 0.05);
+  --phc-shadow-md: 0 4px 6px -1px rgb(0 0 0 / 0.07), 0 2px 4px -2px rgb(0 0 0 / 0.04);
+  --phc-shadow-lg: 0 10px 15px -3px rgb(0 0 0 / 0.08), 0 4px 6px -4px rgb(0 0 0 / 0.04);
+
+  /* ── Border Radius ──────────────────────────────────────── */
+  --phc-radius-sm:   0.375rem;  /*  6px */
+  --phc-radius-md:   0.5rem;    /*  8px */
+  --phc-radius-lg:   0.75rem;   /* 12px */
+  --phc-radius-xl:   1rem;      /* 16px */
+  --phc-radius-2xl:  1.5rem;    /* 24px */
+
+  /* ── Transitions ────────────────────────────────────────── */
+  --phc-ease:          cubic-bezier(0.4, 0, 0.2, 1);
+  --phc-duration-fast: 120ms;
+  --phc-duration-base: 180ms;
+  --phc-duration-slow: 260ms;
+}
+
+/* ── Utility classes ──────────────────────────────────────────
+ * Used by AppShell and Sidebar for RTL-aware layout.
+ * Applied via className, overridden by [dir="rtl"] selectors.
+ * ──────────────────────────────────────────────────────────── */
+
+/* RTL: flip the fixed sidebar from left to right */
+[dir="rtl"] .phc-sidebar {
+  left:  auto;
+  right: 0;
+}
+
+/* RTL: flip main content margin */
+[dir="rtl"] .phc-main-expanded {
+  margin-left:  0;
+  margin-right: var(--phc-sidebar-w);
+}
+
+[dir="rtl"] .phc-main-collapsed {
+  margin-left:  0;
+  margin-right: var(--phc-sidebar-w-collapsed);
+}
+
+/* RTL: notification dropdown opens from the left instead of right */
+[dir="rtl"] .phc-dropdown-end {
+  right: auto;
+  left:  0;
+}
